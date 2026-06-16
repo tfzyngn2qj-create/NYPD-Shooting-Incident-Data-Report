@@ -1,0 +1,320 @@
+---
+title: "NYPD_Shooting_Analysis"
+#author: "Mac Murray"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+
+
+```{r setup, include=FALSE}
+## Setup
+knitr::opts_chunk$set(echo = TRUE, message = FALSE)
+library(tidyverse)
+library(lubridate)
+```
+
+## Introduction
+
+### Data
+
+This report analyzes a research question regarding the NYPD Shooting Incident Data (Historic) dataset. The dataset contains information about shooting incidents in NYC such as date, time, borough, location, victim information, perpetrator information, and if the incident was classified as a murder.
+
+### Research Question 
+The goal of this analysis is to examine how shooting incident patterns differ across New York City’s five different boroughs. Specifically, this report looks at whether shooting activity varies throughout the year and throughout the day, and whether some boroughs experience larger fluctuations in activity than others. Understanding these patterns may help identify differences in each boroughs most common shooting times and help predict future shootings which could increase response time to the site.
+
+### Import Data
+
+```{r import-data}
+url_in <- "https://data.cityofnewyork.us/api/views/833y-fsy8/rows.csv?accessType=DOWNLOAD"
+nypd_raw <- read_csv(url_in, show_col_types = FALSE)
+```
+
+### Initial Inspection
+
+I take an initial glimpse of the data to get a better idea of what I'm working with and how I should clean the data to make my analysis easier, cleaner and make the most sense. Initial inspection was performed to identify variable types, detect missing values, and determine which variables required transformation before analysis.
+```{r inspect-raw-data}
+glimpse(nypd_raw)
+```
+
+## Tidy and Transform Data
+
+In this section, I clean the NYPD shooting incident dataset by converting variables to appropriate data types, removing unnecessary columns, and creating new time-based variables for analysis.
+The original dataset includes several variables that should be treated as categories/factors rather than numbers, such as borough, precinct, victim demographics, perpetrator demographics, and whether the incident was classified as a murder. I also convert the incident date into a true date variable and create new variables for year, month, and hour of day.
+
+```{r clean-data}
+nypd_clean <- nypd_raw %>%
+  mutate(
+    OCCUR_DATE = mdy(OCCUR_DATE),
+    OCCUR_TIME = as.character(OCCUR_TIME),
+
+    OCCUR_YEAR = year(OCCUR_DATE),
+    OCCUR_MONTH = month(OCCUR_DATE, label = TRUE, abbr = TRUE),
+    OCCUR_HOUR = hour(hms(OCCUR_TIME)),
+
+    BORO = as.factor(BORO),
+    PRECINCT = as.factor(PRECINCT),
+    JURISDICTION_CODE = as.factor(JURISDICTION_CODE),
+    STATISTICAL_MURDER_FLAG = as.factor(STATISTICAL_MURDER_FLAG),
+
+    LOC_OF_OCCUR_DESC = na_if(LOC_OF_OCCUR_DESC, "(null)"),
+    LOC_CLASSFCTN_DESC = na_if(LOC_CLASSFCTN_DESC, "(null)"),
+    LOCATION_DESC = na_if(LOCATION_DESC, "(null)"),
+
+    LOC_OF_OCCUR_DESC = as.factor(LOC_OF_OCCUR_DESC),
+    LOC_CLASSFCTN_DESC = as.factor(LOC_CLASSFCTN_DESC),
+    LOCATION_DESC = as.factor(LOCATION_DESC),
+
+    PERP_AGE_GROUP = na_if(PERP_AGE_GROUP, "(null)"),
+    PERP_SEX = na_if(PERP_SEX, "(null)"),
+    PERP_RACE = na_if(PERP_RACE, "(null)"),
+
+    PERP_AGE_GROUP = as.factor(PERP_AGE_GROUP),
+    PERP_SEX = as.factor(PERP_SEX),
+    PERP_RACE = as.factor(PERP_RACE),
+
+    VIC_AGE_GROUP = as.factor(VIC_AGE_GROUP),
+    VIC_SEX = as.factor(VIC_SEX),
+    VIC_RACE = as.factor(VIC_RACE)
+  ) %>%
+  select(
+    -INCIDENT_KEY,
+    -X_COORD_CD,
+    -Y_COORD_CD,
+    -Lon_Lat
+  )
+```
+
+I removed INCIDENT_KEY because it is only an ID number and is not useful for my analysis. I also removed X_COORD_CD, Y_COORD_CD, and Lon_Lat because the dataset already contains location variables, which are easier to interpret, and will not be used in my analysis.
+Categorical variables like as BORO, PRECINCT, and JURISDICTION_CODE were converted to factors so that R would treat them as categorical groups rather than numeric measurements during analysis and visualization.
+
+### Cleaned Data Summary
+Another glimpse and a summary of the data after it has been cleaned and transformed to the correct variable types. I can now look at where the missing values may cause problems and check if the summaries of each variable makes logical sense or if there is an error in the dataset that should be taken care of before the analysis. 
+
+```{r cleaned-summary}
+glimpse(nypd_clean)
+summary(nypd_clean)
+```
+
+### Missing Data
+To check for missing values, I counted the number and percentage of missing observations in each column to see if any variables have a significant amount of missing values that would affect my analysis.
+
+```{r missing-data}
+missing_summary <- tibble(
+  variable = names(nypd_clean),
+  missing_count = colSums(is.na(nypd_clean)),
+  missing_percent = round(missing_count / nrow(nypd_clean) * 100, 2)
+) %>%
+  filter(missing_count > 0) %>%
+  arrange(desc(missing_count))
+missing_summary
+```
+
+The dataset contains missing values in several columns. Large amount of missing data appears in location description variables and perpetrator description variables. This is expected because some incidents may not have complete location information, and the perpetrator may not have been identified in every shooting incident. To answer my research question stated above, I will not need to remove these missing value rows because the values are not missing from shootings by borough (BORO) or time of occurrence (OCCUR_TIME and OCCUR_DATE), which is what my analysis is on, and doing so would remove many valid shooting incidents and could bias my analysis.
+If I were analyzing perpetrator characteristics specifically, I would need to handle those missing values more carefully, either by excluding missing perpetrator data from that specific analysis or by treating unknown perpetrator information as its own category, etc. But for this project, I will keep rows with missing perpetrator or location-description information because my main research question focuses on borough (BORO), month (OCCUR_MONTH), and hour of day (OCCUR_HOUR). These variables are complete and allow me to analyze timing and borough patterns without removing a large number of valid incidents.
+
+## Data Analysis
+
+To begin answering my research question, I will group the relevant variables to help count the number of incidents within each group. This lets me compare shooting incidents by borough, month, and hour.
+
+The research question for this project is:
+
+**How do shooting incident patterns vary across New York City boroughs by month of the year and hour of the day?**
+
+Since each row in the dataset represents one shooting incident, I can use `group_by()` and `summarize()` to count the number of incidents within each group.
+
+---
+
+### Total Shooting Incidents by Borough
+
+This graph shows the total number of shooting incidents in each borough. I group the data by the BORO variable and count the number of rows in each borough, which represents the total number of shooting incidents for each. This data is important for the analysis so we can keep in mind how much total/overall shootings between boroughs vary, helping to make relative comparisons between them for months and hours.
+
+```{r shootings-by-borough}
+shootings_by_borough <- nypd_clean %>%
+  group_by(BORO) %>%
+  summarize(
+    shootings = n()
+  ) %>%
+  ungroup()
+
+ggplot(shootings_by_borough, aes(x = reorder(BORO, shootings), y = shootings)) +
+  geom_col() +
+  #coord_flip() +
+  labs(
+    title = "NYPD Shooting Incidents by Borough",
+    x = "Borough",
+    y = "Total Number of Shooting Incidents",
+  )
+```
+
+### Minimum and Maximum Monthly Shooting Frequencies by Borough
+
+I first count number of incidents for each borough, monthly combination, then calculate the minimum and maximum shooting frequencies within each borough.
+```{r min-max-month-frequencies}
+monthly_counts <- nypd_clean %>%
+  group_by(BORO, OCCUR_MONTH) %>%
+  summarize(
+    shootings = n(),
+    .groups = "drop"
+  )
+
+monthly_summary <- monthly_counts %>%
+  group_by(BORO) %>%
+  summarize(
+    min_month = OCCUR_MONTH[which.min(shootings)],
+    min_month_shootings = min(shootings),
+    max_month = OCCUR_MONTH[which.max(shootings)],
+    max_month_shootings = max(shootings),
+    monthly_range = max(shootings) - min(shootings),
+    percent_increase = round(((max(shootings) - min(shootings)) / min(shootings)) * 100, 1),
+    .groups = "drop"
+  )
+
+monthly_summary
+```
+
+This table shows the month with the lowest and highest number of reported shooting incidents for each borough, as well as the range and percent increase between the minimum and maximum monthly frequencies. Larger ranges show greater variation in shooting incidents. The range and percent increase help compare how much shooting frequency changes across months within each borough. Comparing these ranges helps show whether some boroughs experience larger fluctuations in shooting activity throughout a year.
+
+---
+
+### Minimum and Maximum Hourly Shooting Frequencies by Borough
+
+I first count number of incidents for each borough, hourly combination, then calculate the minimum and maximum shooting frequencies within each borough.
+
+```{r min-max-hour-frequencies}
+hourly_counts <- nypd_clean %>%
+  group_by(BORO, OCCUR_HOUR) %>%
+  summarize(
+    shootings = n(),
+    .groups = "drop"
+  )
+
+hourly_summary <- hourly_counts %>%
+  group_by(BORO) %>%
+  summarize(
+    min_hour = OCCUR_HOUR[which.min(shootings)],
+    min_hour_shootings = min(shootings),
+    max_hour = OCCUR_HOUR[which.max(shootings)],
+    max_hour_shootings = max(shootings),
+    hourly_range = max(shootings) - min(shootings),
+    percent_increase = round(((max(shootings) - min(shootings)) / min(shootings)) * 100, 1),
+    .groups = "drop"
+  )
+
+hourly_summary
+```
+This table identifies the hours with the lowest and highest number of shooting incidents in each borough, as well as the range and percent increase between the minimum and maximum hourly frequencies. Again, larger ranges show greater variation in shooting incidents. The range and percent increase help compare how much shooting frequency changes across hours over a given day within each borough. Comparing these ranges helps show whether some boroughs experience larger fluctuations in shooting activity throughout the day.
+
+### Relative Monthly Shooting Deviations by Borough
+The previous summaries show the minimum and maximum monthly shooting frequencies for each borough, but raw counts can be misleading because some boroughs have many more total shooting incidents than others. To make the boroughs easier to compare, I calculate each borough’s average monthly number of shootings and then measure how much each month differs from that borough’s own average. This helps show which months are unusually high or low relative to each borough’s typical monthly pattern.
+```{r relative-monthly-deviations, fig.width=10, fig.height=7}
+monthly_deviations <- monthly_counts %>%
+  group_by(BORO) %>%
+  mutate(
+    avg_monthly_shootings = mean(shootings),
+    relative_deviation = (shootings - avg_monthly_shootings) / avg_monthly_shootings
+  ) %>%
+  ungroup()
+
+ggplot(monthly_deviations, aes(x = OCCUR_MONTH, y = relative_deviation, group = BORO)) +
+  geom_line(aes(group = 1)) +
+  geom_point() +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  facet_wrap(~ BORO, scales = "free_y", ncol = 2) +
+  scale_x_discrete(
+    labels = c("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+               "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+  ) +
+  labs(
+    title = "Relative Monthly Shooting Deviations by Borough",
+    x = "Month of Year",
+    y = "Relative Deviation from Borough Average"
+  ) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    strip.text = element_text(size = 10),
+    plot.title = element_text(size = 14)
+  )
+
+
+ggplot(monthly_deviations,
+       aes(x = OCCUR_MONTH,
+           y = relative_deviation,
+           color = BORO,
+           group = BORO)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2) +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  labs(
+    title = "Relative Monthly Shooting Deviations by Borough",
+    x = "Month of Year",
+    y = "Relative Deviation from Borough Average",
+    color = "Borough"
+  ) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+These graphs shows how each borough’s monthly shooting frequency compares to that borough’s own average monthly shooting frequency. A value above 0 means that the borough had more shootings than its average for that month, while a value below 0 means that it had fewer shootings than its average. This is useful because it controls for the fact that some boroughs have more shootings overall. Instead of only showing which borough has the highest raw number of incidents, this graph shows which boroughs have larger seasonal fluctuations relative to their own typical level of shooting activity.
+
+### Relative Hourly Shooting Deviations by Borough
+I use the same idea for hour of day. Since boroughs have different total numbers of shooting incidents, comparing raw hourly counts can mostly reflect overall borough differences. By calculating each borough’s average hourly number of shootings and then comparing each hour to that borough’s own average, I can better see which hours are unusually high or low within each borough.
+```{r relative-hourly-deviations, fig.width=10, fig.height=7}
+hourly_deviations <- hourly_counts %>%
+  group_by(BORO) %>%
+  mutate(
+    avg_hourly_shootings = mean(shootings),
+    relative_deviation = (shootings - avg_hourly_shootings) / avg_hourly_shootings
+  ) %>%
+  ungroup()
+
+ggplot(hourly_deviations, aes(x = OCCUR_HOUR, y = relative_deviation, group = BORO)) +
+  geom_line() +
+  geom_point() +
+  facet_wrap(~ BORO) +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  labs(
+    title = "Relative Hourly Shooting Deviations by Borough",
+    x = "Hour of Day",
+    y = "Relative Deviation from Borough Average"
+  )
+
+
+ggplot(hourly_deviations,
+       aes(x = OCCUR_HOUR,
+           y = relative_deviation,
+           color = BORO,
+           group = BORO)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2) +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  scale_x_continuous(
+    breaks = seq(0, 23, by = 2)
+  ) +
+  labs(
+    title = "Relative Hourly Shooting Deviations by Borough",
+    x = "Hour of Day",
+    y = "Relative Deviation from Borough Average",
+    color = "Borough"
+  ) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+```
+
+These graphs shows how shooting incidents vary by hour of day within each borough. A value above 0 means that hour had more shootings than the borough’s average hourly amount, while a value below 0 means that hour had fewer shootings than average. This allows the hourly patterns of the boroughs to be compared more fairly because the values are relative to each borough’s own total activity level. Larger peaks and dips suggest that shooting incidents are more concentrated during certain hours, while flatter patterns suggest less hourly fluctuation.
+
+## Biases
+There are several important limitations to consider when interpreting this analysis of the NYPD Shooting Incident Data (Historic) dataset.
+First, this dataset only includes recorded shooting incidents, so it depends on official reporting and record keeping. If reporting practices changed over time or differed across boroughs, the counts may reflect those differences as well as actual differences in shooting incidents.
+Second, the analysis uses raw counts rather than population-adjusted rates. Boroughs have different population sizes, so a borough with more total incidents does not necessarily have a higher shooting rate per resident. Boroughs with larger populations may naturally experience more incidents, making direct comparisons of raw counts potentially misleading.
+Third, some variables contain large amounts of missing data, especially perpetrator-related variables and detailed location-description variables. Because of this, this dataset would be more difficult to answer a research question on perpetrator characteristics, and need more careful and thorough cleaning of the data before beginning.
+Fourth, this analysis shows patterns and associations, but it does not prove causation. For example, if shootings appear more common during certain months or hours, the variables in this dataset alone cannot explain why that pattern occurs, just that the pattern is there based off the raw data counts.
+Finally, the data covers a long historical period from 2006 to 2024. Social conditions, policing practices, reporting systems, and citywide events may have changed during this time, which could affect comparisons across years, months and boroughs.
+
+## Conclusion
+
+This analysis examined how NYPD shooting incident patterns vary across boroughs by month of the year and hour of the day. The results show that shooting incidents are not evenly distributed across boroughs or times. Some boroughs have consistently higher numbers of recorded incidents, and the monthly and hourly visualizations suggest that timing patterns may also play an important role.
+The month-based graphs help identify whether incidents are more common during certain parts of the year, while the hour-based graphs show whether shootings are concentrated during certain times of day. Looking at these patterns by borough provides a more detailed view than looking at citywide totals alone.
+The analysis suggests that both place and time matter when studying shooting incident patterns in New York City. However, because the dataset uses raw incident counts and contains missing information in some variables, the results should be interpreted carefully. Future analysis could improve on this project by using population-adjusted borough rates, comparing individual years, or incorporating additional social and geographic variables.
+
+Overall, this analysis found substantial differences in shooting activity across New York City’s boroughs. Brooklyn and the Bronx consistently experienced the highest numbers of incidents, while Staten Island experienced the fewest. Shooting activity also varied throughout both the year and the day, indicating that incidents are not uniformly distributed over time. Relative deviation analyses suggested that some boroughs experience larger fluctuations from their typical activity levels than others. These findings demonstrate that both location and time play important roles in understanding patterns of shooting incidents in New York City.
